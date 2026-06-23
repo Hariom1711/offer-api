@@ -31,9 +31,11 @@ app.use(cors());
 app.use(express.json());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
-// Helper to get active user ID from request headers or query params
+const { auth, optionalAuth } = require('./middleware/auth');
+
+// Helper to get active user ID from request headers, query params, or authenticated JWT user payload
 function getRequesterId(req) {
-  return req.headers['x-user-id'] || req.query.userId || null;
+  return (req.user && req.user.id) || req.headers['x-user-id'] || req.query.userId || null;
 }
 
 // Helper to validate MongoDB ObjectId format
@@ -46,7 +48,7 @@ function isValidObjectId(id) {
 // ----------------------------------------------------
 
 // Get all products (with buyer-specific price override if userId is passed)
-app.get('/api/products', async (req, res) => {
+app.get('/api/products', optionalAuth, async (req, res) => {
   const userId = getRequesterId(req);
   const products = await db.getProducts();
   const offers = await db.getOffers();
@@ -80,7 +82,7 @@ app.get('/api/products', async (req, res) => {
 });
 
 // Get single product (with buyer-specific price override if userId is passed)
-app.get('/api/products/:id', async (req, res) => {
+app.get('/api/products/:id', optionalAuth, async (req, res) => {
   const { id } = req.params;
   const userId = getRequesterId(req);
   
@@ -123,7 +125,7 @@ app.get('/api/products/:id', async (req, res) => {
 // ----------------------------------------------------
 
 // Get all offers (supports filtering by productId, buyerId, sellerId)
-app.get('/api/offers', async (req, res) => {
+app.get('/api/offers', auth, async (req, res) => {
   const { productId, buyerId, sellerId, status } = req.query;
   let offers = await db.getOffers();
 
@@ -147,7 +149,7 @@ app.get('/api/offers', async (req, res) => {
 });
 
 // Create Offer
-app.post('/api/offers', async (req, res) => {
+app.post('/api/offers', auth, async (req, res) => {
   const { productId, buyerId, offerPrice, expirationHours } = req.body;
 
   if (!productId || !buyerId || !offerPrice) {
@@ -200,7 +202,7 @@ app.post('/api/offers', async (req, res) => {
 });
 
 // Accept Offer (by Seller)
-app.post('/api/offers/:id/accept', async (req, res) => {
+app.post('/api/offers/:id/accept', auth, async (req, res) => {
   const { id } = req.params;
   const offer = await db.getOfferById(id);
 
@@ -255,7 +257,7 @@ app.post('/api/offers/:id/accept', async (req, res) => {
 });
 
 // Reject Offer (by Seller)
-app.post('/api/offers/:id/reject', async (req, res) => {
+app.post('/api/offers/:id/reject', auth, async (req, res) => {
   const { id } = req.params;
   const offer = await db.getOfferById(id);
 
@@ -283,7 +285,7 @@ app.post('/api/offers/:id/reject', async (req, res) => {
 });
 
 // Counter Offer (by Seller)
-app.post('/api/offers/:id/counter', async (req, res) => {
+app.post('/api/offers/:id/counter', auth, async (req, res) => {
   const { id } = req.params;
   const { counterPrice } = req.body;
 
@@ -321,7 +323,7 @@ app.post('/api/offers/:id/counter', async (req, res) => {
 });
 
 // Accept Counter Offer (by Buyer)
-app.post('/api/offers/:id/counter/accept', async (req, res) => {
+app.post('/api/offers/:id/counter/accept', auth, async (req, res) => {
   const { id } = req.params;
   const offer = await db.getOfferById(id);
 
@@ -377,7 +379,7 @@ app.post('/api/offers/:id/counter/accept', async (req, res) => {
 });
 
 // Reject Counter Offer (by Buyer)
-app.post('/api/offers/:id/counter/reject', async (req, res) => {
+app.post('/api/offers/:id/counter/reject', auth, async (req, res) => {
   const { id } = req.params;
   const offer = await db.getOfferById(id);
 
@@ -414,14 +416,14 @@ app.post('/api/offers/:id/counter/reject', async (req, res) => {
 // ----------------------------------------------------
 
 // Get notifications for a user
-app.get('/api/notifications', async (req, res) => {
+app.get('/api/notifications', auth, async (req, res) => {
   const userId = getRequesterId(req);
   const notifs = await db.getNotifications(userId);
   res.json(notifs);
 });
 
 // Register FCM Device Token
-app.post('/api/notifications/register-token', async (req, res) => {
+app.post('/api/notifications/register-token', auth, async (req, res) => {
   const { userId, token } = req.body;
   if (!userId || !token) {
     return res.status(400).json({ error: "Missing userId or token" });
