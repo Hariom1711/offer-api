@@ -567,6 +567,316 @@
           }
         }
       }
+    },
+    "/products/mark-as-sale/{productId}": {
+      "patch": {
+        "summary": "Mark product as sold or put back online (Point 4)",
+        "description": "Sets the isSale boolean flag on a product. If isSale is false (putting back online), automatically closes any active offers on the product.",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "isSale": {
+                    "type": "boolean",
+                    "example": false
+                  }
+                },
+                "required": ["isSale"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Product sale status updated successfully."
+          }
+        }
+      }
+    },
+    "/products/{productId}/sale-status": {
+      "patch": {
+        "summary": "Alternative path for product sale status",
+        "description": "Alternative path to set isSale flag on product.",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "isSale": {
+                    "type": "boolean",
+                    "example": false
+                  }
+                },
+                "required": ["isSale"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Product sale status updated successfully."
+          }
+        }
+      }
+    },
+    "/payment/my-payment-history": {
+      "get": {
+        "summary": "Retrieve unified payment history (Point 6)",
+        "description": "Retrieves the user's unified payment and transaction history, mapping all types (Boost, Product Purchase, Product Sale, Commission, Refund) into a single paginated list.",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unified payment history list retrieved successfully."
+          }
+        }
+      }
+    },
+    "/trip": {
+      "post": {
+        "summary": "Create a new delivery/trip (Point 5)",
+        "description": "Creates a new delivery trip associated with a product. Automatically sends a MISSION_CREATED push notification to all available drivers.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "pickupLocation": {
+                    "type": "string",
+                    "example": "123 Rue de Commerce, Abidjan"
+                  },
+                  "dropoffLocation": {
+                    "type": "string",
+                    "example": "456 Plateau Avenue, Abidjan"
+                  },
+                  "productId": {
+                    "type": "string",
+                    "example": "prod-1"
+                  }
+                },
+                "required": ["pickupLocation", "dropoffLocation"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Trip created successfully."
+          }
+        }
+      }
+    },
+    "/trip/missions/available": {
+      "get": {
+        "summary": "Get available delivery missions (for Drivers)",
+        "description": "Retrieves the list of all pending delivery missions.",
+        "responses": {
+          "200": {
+            "description": "Available missions retrieved successfully."
+          }
+        }
+      }
+    },
+    "/trip/missions/accept": {
+      "post": {
+        "summary": "Accept a mission (Assign Driver)",
+        "description": "Assigns the requesting driver to the delivery mission. Dispatches a MISSION_ACCEPTED push notification to the customer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tripId": {
+                    "type": "string",
+                    "example": "trip-1"
+                  }
+                },
+                "required": ["tripId"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Mission accepted and driver assigned."
+          }
+        }
+      }
+    },
+    "/trip/missions/start": {
+      "post": {
+        "summary": "Start a delivery mission",
+        "description": "Driver starts the delivery. Status updates to IN_PROGRESS.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tripId": {
+                    "type": "string",
+                    "example": "trip-1"
+                  }
+                },
+                "required": ["tripId"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Delivery mission started."
+          }
+        }
+      }
+    },
+    "/trip/missions/deliver": {
+      "post": {
+        "summary": "Deliver a mission (Update status)",
+        "description": "Driver marks the package as delivered and uploads a proof of delivery. Dispatches a MISSION_DELIVERED push notification to the customer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tripId": {
+                    "type": "string",
+                    "example": "trip-1"
+                  },
+                  "proofImage": {
+                    "type": "string",
+                    "example": "https://..."
+                  }
+                },
+                "required": ["tripId"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Package marked as delivered."
+          }
+        }
+      }
+    },
+    "/trip/missions/complete": {
+      "post": {
+        "summary": "Complete delivery (Confirm receipt)",
+        "description": "Customer confirms receipt of the delivery. Status updates to COMPLETED. Dispatches a MISSION_COMPLETED push notification to the driver.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tripId": {
+                    "type": "string",
+                    "example": "trip-1"
+                  }
+                },
+                "required": ["tripId"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Delivery completed successfully."
+          }
+        }
+      }
+    },
+    "/trip/missions/{id}/tracking": {
+      "get": {
+        "summary": "Get delivery tracking and ETA",
+        "description": "Retrieves coordinates, status, and ETA (estimatedTime) for a delivery mission.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tracking details and ETA retrieved successfully."
+          }
+        }
+      }
+    },
+    "/trip/missions/{id}": {
+      "get": {
+        "summary": "Get delivery trip details",
+        "description": "Retrieves the full details of a delivery trip.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Trip details retrieved successfully."
+          }
+        }
+      }
     }
   },
   "components": {

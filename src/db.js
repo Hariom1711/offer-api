@@ -299,6 +299,238 @@ class Database {
     });
     return u && u.fcmToken ? [u.fcmToken] : [];
   }
+
+  async markAsSale(productId, isSale) {
+    let updated;
+    if (isSale) {
+      updated = await prisma.product.update({
+        where: { id: productId },
+        data: { isSale: true }
+      });
+    } else {
+      // Auto-close competing offers when putting a product back online
+      await prisma.productOffer.updateMany({
+        where: {
+          productId,
+          status: { in: ['PENDING', 'COUNTERED', 'ACCEPTED'] }
+        },
+        data: {
+          status: 'NOT_SELECTED',
+          closedAt: new Date()
+        }
+      });
+      updated = await prisma.product.update({
+        where: { id: productId },
+        data: {
+          isSale: false,
+          acceptedOfferId: null,
+          acceptedOfferBuyerId: null
+        }
+      });
+    }
+
+    return {
+      id: updated.id,
+      title: updated.title || 'Untitled Product',
+      description: updated.description || '',
+      originalPrice: updated.price || 0,
+      sellerId: updated.userId,
+      imageUrl: Array.isArray(updated.productImage) && updated.productImage.length > 0 
+        ? (updated.productImage[0].url || updated.productImage[0].secure_url || '') 
+        : '',
+      isSale: updated.isSale,
+      acceptedOfferId: updated.acceptedOfferId,
+      acceptedOfferBuyerId: updated.acceptedOfferBuyerId
+    };
+  }
+
+  async myPaymentHistory(userId, page = 1, limit = 20) {
+    const skip = (page - 1) * limit;
+    const take = skip + limit;
+
+    // 1. Fetch Boost payments (from Payment model)
+    const boostPayments = await prisma.payment.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take,
+      include: {
+        product: {
+          select: {
+            id: true,
+            title: true,
+            price: true,
+          },
+        },
+      },
+    });
+    const boostCount = await prisma.payment.count({ where: { userId } });
+
+    // 2. Fetch Product Orders (from ProductOrder model) where user is buyer or seller
+    const productOrders = await prisma.productOrder.findMany({
+      where: {
+        OR: [
+          { buyerId: userId },
+          { sellerId: userId },
+        ],
+      },
+      orderBy: { createdAt: "desc" },
+      take,
+      include: {
+        product: {
+          select: {
+            id: true,
+            title: true,
+            price: true,
+          },
+        },
+      },
+    });
+    const ordersCount = await prisma.productOrder.count({
+      where: {
+        OR: [
+          { buyerId: userId },
+          { sellerId: userId },
+        ],
+      },
+    });
+
+    // 3. Fetch Driver wallet transactions (from DriverWalletTransaction model)
+    const driverTransactions = await prisma.driverWalletTransaction.findMany({
+      where: { driverId: userId },
+      orderBy: { createdAt: "desc" },
+      take,
+    });
+    const driverCount = await prisma.driverWalletTransaction.count({
+      where: { driverId: userId },
+    });
+
+    // 4. Fetch Seller payouts (from SellerPayout model)
+    const sellerPayouts = await prisma.sellerPayout.findMany({
+      where: { sellerId: userId },
+      orderBy: { createdAt: "desc" },
+      take,
+      include: {
+        product: {
+          select: {
+            id: true,
+            title: true,
+            price: true,
+          },
+        },
+      },
+    });
+    const sellerPayoutCount = await prisma.sellerPayout.count({
+      where: { sellerId: userId },
+    });
+
+    // Map each category to unified format
+    const mappedBoosts = boostPayments.map(p => ({
+      id: p.id,
+      userId: p.userId || userId,
+      amount: p.amount,
+      isPaid: p.isPaid,
+      paymentType: "Boost",
+      paymentId: p.paymentId,
+      provider: p.provider,
+      productId: p.productId,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+      product: p.product ? {
+        id: p.product.id,
+        title: p.product.title || "Boost Publication",
+        price: p.product.price || 0
+      } : null,
+    }));
+
+    const mappedOrders = productOrders.map(o => {
+      const isBuyer = o.buyerId === userId;
+      const isRefunded =
+        o.status === "REFUNDED" ||
+        o.paymentStatus === "REFUNDED";
+      
+      let paymentType = "Product Purchase";
+      if (isRefunded) {
+        paymentType = "Refund";
+      } else if (isBuyer) {
+        paymentType = "Product Purchase";
+      } else {
+        paymentType = "Product Sale";
+      }
+
+      return {
+        id: o.id,
+        userId: isBuyer ? o.buyerId : o.sellerId,
+        amount: o.amount,
+        isPaid: o.paymentStatus === "PAID",
+        paymentType,
+        paymentId: o.paymentTransactionId || o.id,
+        provider: o.paymentProvider ? String(o.paymentProvider) : null,
+        productId: o.productId,
+        createdAt: o.createdAt,
+        updatedAt: o.updatedAt,
+        product: o.product ? {
+          id: o.product.id,
+          title: o.product.title || "Unknown Product",
+          price: o.product.price || 0
+        } : null,
+      };
+    });
+
+    const mappedDrivers = driverTransactions.map(t => ({
+      id: t.id,
+      userId: t.driverId,
+      amount: t.amount,
+      isPaid: t.status === "COMPLETED",
+      paymentType: "Commission",
+      paymentId: t.reference || t.id,
+      provider: t.provider,
+      productId: null,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+      product: null,
+    }));
+
+    const mappedPayouts = sellerPayouts.map(p => ({
+      id: p.id,
+      userId: p.sellerId,
+      amount: p.amount,
+      isPaid: p.status === "COMPLETED",
+      paymentType: "Product Sale",
+      paymentId: p.transactionId || p.id,
+      provider: p.provider,
+      productId: p.productId,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+      product: p.product ? {
+        id: p.product.id,
+        title: p.product.title || "Unknown Product",
+        price: p.product.price || 0
+      } : null,
+    }));
+
+    // Combine and sort desc
+    const combined = [
+      ...mappedBoosts,
+      ...mappedOrders,
+      ...mappedDrivers,
+      ...mappedPayouts,
+    ];
+
+    combined.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+    const paginated = combined.slice(skip, skip + limit);
+    const total = boostCount + ordersCount + driverCount + sellerPayoutCount;
+
+    return {
+      data: paginated,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPage: Math.ceil(total / limit),
+      },
+    };
+  }
 }
 
 module.exports = new Database();

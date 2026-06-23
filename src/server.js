@@ -552,6 +552,247 @@ async function checkExpirations() {
 // Run expiration checker every 60 seconds
 setInterval(checkExpirations, 60 * 1000);
 
+// ----------------------------------------------------
+// PRODUCT SALE STATUS (Point 4)
+// ----------------------------------------------------
+app.patch('/api/products/mark-as-sale/:productId', auth, async (req, res) => {
+  const { productId } = req.params;
+  const { isSale } = req.body;
+
+  if (isSale === undefined || typeof isSale !== 'boolean') {
+    return res.status(400).json({ error: "isSale must be a boolean." });
+  }
+
+  const updatedProduct = await db.markAsSale(productId, isSale);
+  res.json(updatedProduct);
+});
+
+app.patch('/api/products/:productId/sale-status', auth, async (req, res) => {
+  const { productId } = req.params;
+  const { isSale } = req.body;
+
+  if (isSale === undefined || typeof isSale !== 'boolean') {
+    return res.status(400).json({ error: "isSale must be a boolean." });
+  }
+
+  const updatedProduct = await db.markAsSale(productId, isSale);
+  res.json(updatedProduct);
+});
+
+// ----------------------------------------------------
+// PAYMENT HISTORY (Point 6)
+// ----------------------------------------------------
+app.get('/api/payment/my-payment-history', auth, async (req, res) => {
+  const userId = getRequesterId(req);
+  const page = req.query.page ? parseInt(req.query.page) : 1;
+  const limit = req.query.limit ? parseInt(req.query.limit) : 20;
+
+  const history = await db.myPaymentHistory(userId, page, limit);
+  res.json(history);
+});
+
+// ----------------------------------------------------
+// TRIP/DELIVERY APIs (Point 5)
+// ----------------------------------------------------
+
+// Create Trip/Delivery
+const createTripHandler = async (req, res) => {
+  const userId = getRequesterId(req);
+  const { pickupLocation, dropoffLocation, productId } = req.body;
+
+  if (!pickupLocation || !dropoffLocation) {
+    return res.status(400).json({ error: "pickupLocation and dropoffLocation are required." });
+  }
+
+  const trip = await db.prisma.trip.create({
+    data: {
+      userId,
+      pickupLocation,
+      dropoffLocation,
+      productId: productId || null,
+      status: "PENDING",
+      pickupLat: 5.3484,
+      pickupLng: -4.0244,
+      dropoffLat: 5.3599,
+      dropoffLng: -4.0088,
+      distance: 5.5,
+      estimatedTime: "15 min",
+      baseFare: 500,
+      perKmCharge: 100,
+      totalFee: 1050,
+      netEarnings: 840
+    }
+  });
+
+  // Notify all drivers of new mission
+  const drivers = await db.prisma.user.findMany({ where: { role: "DRIVER" } });
+  for (const driver of drivers) {
+    await sendNotification(
+      driver.id,
+      "Nouvelle mission disponible",
+      "Une nouvelle mission de livraison est disponible.",
+      { tripId: trip.id, screen: "DELIVERY" },
+      "MISSION_CREATED"
+    );
+  }
+
+  res.status(201).json(trip);
+};
+
+app.post('/api/trip', auth, createTripHandler);
+app.post('/api/trip/trips', auth, createTripHandler);
+
+// Get available missions (for drivers)
+app.get('/api/trip/missions/available', auth, async (req, res) => {
+  const trips = await db.prisma.trip.findMany({
+    where: { status: "PENDING" },
+    orderBy: { createdAt: "desc" }
+  });
+  res.json(trips);
+});
+
+// Accept Mission
+app.post('/api/trip/missions/accept', auth, async (req, res) => {
+  const driverId = getRequesterId(req);
+  const { tripId } = req.body;
+
+  if (!tripId) {
+    return res.status(400).json({ error: "tripId is required." });
+  }
+
+  const trip = await db.prisma.trip.findUnique({ where: { id: tripId } });
+  if (!trip) {
+    return res.status(404).json({ error: "Trip not found." });
+  }
+
+  const updatedTrip = await db.prisma.trip.update({
+    where: { id: tripId },
+    data: { status: "ACCEPTED", driverId }
+  });
+
+  // Notify user that driver has been assigned
+  await sendNotification(
+    trip.userId,
+    "Chauffeur Assigné",
+    "Votre mission a été acceptée by un chauffeur.",
+    { tripId, screen: "DELIVERY" },
+    "MISSION_ACCEPTED"
+  );
+
+  res.json(updatedTrip);
+});
+
+// Start Mission
+app.post('/api/trip/missions/start', auth, async (req, res) => {
+  const { tripId } = req.body;
+
+  if (!tripId) {
+    return res.status(400).json({ error: "tripId is required." });
+  }
+
+  const updatedTrip = await db.prisma.trip.update({
+    where: { id: tripId },
+    data: { status: "IN_PROGRESS" }
+  });
+
+  res.json(updatedTrip);
+});
+
+// Deliver Mission
+app.post('/api/trip/missions/deliver', auth, async (req, res) => {
+  const { tripId, proofImage } = req.body;
+
+  if (!tripId) {
+    return res.status(400).json({ error: "tripId is required." });
+  }
+
+  const trip = await db.prisma.trip.findUnique({ where: { id: tripId } });
+  if (!trip) {
+    return res.status(404).json({ error: "Trip not found." });
+  }
+
+  const updatedTrip = await db.prisma.trip.update({
+    where: { id: tripId },
+    data: { status: "DELIVERED", proofImage: proofImage || "https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d" }
+  });
+
+  // Notify customer
+  await sendNotification(
+    trip.userId,
+    "Colis livré",
+    "Votre colis a été marqué comme livré. Confirmez la réception.",
+    { tripId, screen: "DELIVERY" },
+    "MISSION_DELIVERED"
+  );
+
+  res.json(updatedTrip);
+});
+
+// Complete Mission (confirm received)
+app.post('/api/trip/missions/complete', auth, async (req, res) => {
+  const { tripId } = req.body;
+
+  if (!tripId) {
+    return res.status(400).json({ error: "tripId is required." });
+  }
+
+  const trip = await db.prisma.trip.findUnique({ where: { id: tripId } });
+  if (!trip) {
+    return res.status(404).json({ error: "Trip not found." });
+  }
+
+  const updatedTrip = await db.prisma.trip.update({
+    where: { id: tripId },
+    data: { status: "COMPLETED", deliveredAt: new Date() }
+  });
+
+  // Notify driver
+  if (trip.driverId) {
+    await sendNotification(
+      trip.driverId,
+      "Mission confirmée",
+      "La réception du colis a été confirmée. Vos gains ont été crédités.",
+      { tripId, screen: "DELIVERY" },
+      "MISSION_COMPLETED"
+    );
+  }
+
+  res.json(updatedTrip);
+});
+
+// Get Trip Tracking
+app.get('/api/trip/missions/:id/tracking', auth, async (req, res) => {
+  const { id } = req.params;
+  const trip = await db.prisma.trip.findUnique({ where: { id } });
+  if (!trip) {
+    return res.status(404).json({ error: "Trip not found." });
+  }
+
+  res.json({
+    tripId: trip.id,
+    status: trip.status,
+    pickupLocation: trip.pickupLocation,
+    dropoffLocation: trip.dropoffLocation,
+    distance: trip.distance,
+    estimatedTime: trip.estimatedTime,
+    driverLocation: {
+      lat: 5.3520,
+      lng: -4.0150
+    }
+  });
+});
+
+// Get Trip Details
+app.get('/api/trip/missions/:id', auth, async (req, res) => {
+  const { id } = req.params;
+  const trip = await db.prisma.trip.findUnique({ where: { id } });
+  if (!trip) {
+    return res.status(404).json({ error: "Trip not found." });
+  }
+
+  res.json(trip);
+});
+
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {
   console.error('[Global Error Handler] Caught uncaught exception:', err);
