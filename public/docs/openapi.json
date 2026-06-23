@@ -1,0 +1,779 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Waize Offer System API Docs",
+    "description": "Professional API documentation and testing sandbox for the Waize Mobile Application Offer system backend.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:5000/api",
+      "description": "Local Development Server"
+    }
+  ],
+  "paths": {
+    "/products": {
+      "get": {
+        "summary": "Get all products",
+        "description": "Retrieves the list of products. If a valid `X-User-Id` header or `userId` query parameter is provided, and that user has an accepted offer for a product, the price field will be overridden with the negotiated price.",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "description": "ID of the requesting user (buyer) to calculate buyer-specific pricing.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-User-Id",
+            "in": "header",
+            "description": "Alternative to query parameter to identify the buyer.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of products retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Product"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products/{id}": {
+      "get": {
+        "summary": "Get product details by ID",
+        "description": "Retrieves details of a single product. Overrides the product price with the negotiated price if the requester has an accepted offer.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "query",
+            "description": "ID of the requesting user (buyer) to calculate buyer-specific pricing.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-User-Id",
+            "in": "header",
+            "description": "Alternative to query parameter to identify the buyer.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product details retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found."
+          }
+        }
+      }
+    },
+    "/offers": {
+      "get": {
+        "summary": "Get offers list",
+        "description": "Queries and filters the lists of offers.",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "query",
+            "description": "Filter by product ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "buyerId",
+            "in": "query",
+            "description": "Filter by buyer ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sellerId",
+            "in": "query",
+            "description": "Filter by seller ID (returns offers on seller's products)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Filter by status (PENDING, ACCEPTED, REJECTED, COUNTER_OFFERED, NOT_SELECTED, EXPIRED)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of offers retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PopulatedOffer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Submit a new offer",
+        "description": "Initiates an offer workflow. Sends a push notification (`OFFER_NEW`) to the seller.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOfferRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Offer submitted successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input metadata."
+          },
+          "404": {
+            "description": "Product not found."
+          }
+        }
+      }
+    },
+    "/offers/{id}/accept": {
+      "post": {
+        "summary": "Accept an offer",
+        "description": "Accepts a buyer's offer (by Seller). Updates status to ACCEPTED, auto-closes other pending offers for this product to NOT_SELECTED, notifies the winner (`OFFER_ACCEPTED`), and notifies losing buyers (`OFFER_CLOSED`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Offer ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Offer accepted successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Offer status cannot be modified."
+          },
+          "404": {
+            "description": "Offer not found."
+          }
+        }
+      }
+    },
+    "/offers/{id}/reject": {
+      "post": {
+        "summary": "Reject an offer",
+        "description": "Rejects a buyer's offer (by Seller). Updates status to REJECTED, and notifies the buyer (`OFFER_REJECTED`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Offer ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Offer rejected successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Offer status cannot be modified."
+          },
+          "404": {
+            "description": "Offer not found."
+          }
+        }
+      }
+    },
+    "/offers/{id}/counter": {
+      "post": {
+        "summary": "Propose a counter-offer",
+        "description": "Proposes a counter-offer (by Seller). Updates status to COUNTER_OFFERED, sets `counterPrice`, and notifies the buyer (`OFFER_COUNTER`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Offer ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "counterPrice": {
+                    "type": "number",
+                    "example": 1100
+                  }
+                },
+                "required": [
+                  "counterPrice"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Counter-offer proposed successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or offer status cannot be modified."
+          },
+          "404": {
+            "description": "Offer not found."
+          }
+        }
+      }
+    },
+    "/offers/{id}/counter/accept": {
+      "post": {
+        "summary": "Accept a counter-offer",
+        "description": "Accepts a seller's counter-offer (by Buyer). Overwrites `offerPrice` with `counterPrice`, updates status to ACCEPTED, auto-closes competing offers, and notifies the seller (`OFFER_COUNTER_ACCEPTED`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Offer ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Counter-offer accepted successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No active counter-offer exists to accept."
+          },
+          "404": {
+            "description": "Offer not found."
+          }
+        }
+      }
+    },
+    "/offers/{id}/counter/reject": {
+      "post": {
+        "summary": "Reject a counter-offer",
+        "description": "Rejects a seller's counter-offer (by Buyer). Updates status to REJECTED, clears `counterPrice`, and notifies the seller (`OFFER_COUNTER_REJECTED`).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Offer ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Counter-offer rejected successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No active counter-offer exists to reject."
+          },
+          "404": {
+            "description": "Offer not found."
+          }
+        }
+      }
+    },
+    "/notifications": {
+      "get": {
+        "summary": "Get notifications list",
+        "description": "Retrieves the notification history. Can filter by `userId` in headers or query.",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "description": "User ID to filter notifications",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-User-Id",
+            "in": "header",
+            "description": "Alternative header filter for User ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of notifications retrieved successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Notification"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/notifications/register-token": {
+      "post": {
+        "summary": "Register FCM device token",
+        "description": "Registers a device token for a user to receive FCM push notifications.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "example": "user-buyer-1"
+                  },
+                  "token": {
+                    "type": "string",
+                    "example": "fcm-token-string-12345"
+                  }
+                },
+                "required": [
+                  "userId",
+                  "token"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token registered successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/dev/time-travel": {
+      "post": {
+        "summary": "Dev: Shift times to simulate expiration",
+        "description": "Fast-forwards time (by shifting active PENDING/COUNTER_OFFERED offer expiration dates backward) to trigger simulated expiration worker check.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "hoursForward": {
+                    "type": "number",
+                    "example": 48
+                  }
+                },
+                "required": [
+                  "hoursForward"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Time traveled successfully.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "expiredCount": {
+                      "type": "number"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/dev/reset": {
+      "post": {
+        "summary": "Dev: Reset Database",
+        "description": "Resets the database back to default seed state (deletes all custom offers/notifications and reloads products).",
+        "responses": {
+          "200": {
+            "description": "Database reset successfully."
+          }
+        }
+      }
+    },
+    "/dev/db": {
+      "get": {
+        "summary": "Dev: Retrieve raw database",
+        "description": "Exposes raw database contents for inspectability.",
+        "parameters": [
+          {
+            "name": "collection",
+            "in": "query",
+            "description": "Collection name (products, offers, notifications, deviceTokens)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw data fetched successfully."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Product": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "prod-1"
+          },
+          "title": {
+            "type": "string",
+            "example": "iPhone 15 Pro Max (256GB)"
+          },
+          "description": {
+            "type": "string",
+            "example": "Excellent state, battery health 98%."
+          },
+          "originalPrice": {
+            "type": "number",
+            "example": 1200
+          },
+          "price": {
+            "type": "number",
+            "description": "Current active price for the requesting user (overridden if offer accepted)",
+            "example": 1000
+          },
+          "sellerId": {
+            "type": "string",
+            "example": "user-seller-1"
+          },
+          "imageUrl": {
+            "type": "string",
+            "example": "https://images.unsplash.com/..."
+          },
+          "hasAcceptedOffer": {
+            "type": "boolean",
+            "example": true
+          },
+          "negotiatedPrice": {
+            "type": "number",
+            "example": 1000
+          },
+          "offerId": {
+            "type": "string",
+            "example": "offer-5a3d2e1b"
+          }
+        }
+      },
+      "Offer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "offer-5a3d2e1b"
+          },
+          "productId": {
+            "type": "string",
+            "example": "prod-1"
+          },
+          "buyerId": {
+            "type": "string",
+            "example": "user-buyer-1"
+          },
+          "sellerId": {
+            "type": "string",
+            "example": "user-seller-1"
+          },
+          "offerPrice": {
+            "type": "number",
+            "example": 1000
+          },
+          "counterPrice": {
+            "type": "number",
+            "nullable": true,
+            "example": 1100
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "ACCEPTED",
+              "REJECTED",
+              "COUNTER_OFFERED",
+              "NOT_SELECTED",
+              "EXPIRED"
+            ],
+            "example": "PENDING"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PopulatedOffer": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Offer"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "productTitle": {
+                "type": "string",
+                "example": "iPhone 15 Pro Max (256GB)"
+              },
+              "productImageUrl": {
+                "type": "string",
+                "example": "https://..."
+              },
+              "productOriginalPrice": {
+                "type": "number",
+                "example": 1200
+              },
+              "buyerName": {
+                "type": "string",
+                "example": "Buyer Alice"
+              }
+            }
+          }
+        ]
+      },
+      "CreateOfferRequest": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string",
+            "example": "prod-1"
+          },
+          "buyerId": {
+            "type": "string",
+            "example": "user-buyer-1"
+          },
+          "offerPrice": {
+            "type": "number",
+            "example": 1000
+          },
+          "expirationHours": {
+            "type": "number",
+            "description": "Expiration duration in hours (e.g. 48 or 72).",
+            "default": 48,
+            "example": 48
+          }
+        },
+        "required": [
+          "productId",
+          "buyerId",
+          "offerPrice"
+        ]
+      },
+      "Notification": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "notif-1719123456"
+          },
+          "userId": {
+            "type": "string",
+            "example": "user-buyer-1"
+          },
+          "title": {
+            "type": "string",
+            "example": "Offre Acceptée !"
+          },
+          "body": {
+            "type": "string",
+            "example": "Le vendeur a accepté votre offre..."
+          },
+          "type": {
+            "type": "string",
+            "example": "OFFER_ACCEPTED"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "read": {
+            "type": "boolean",
+            "example": false
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "productId": {
+                "type": "string"
+              },
+              "offerId": {
+                "type": "string"
+              },
+              "screen": {
+                "type": "string",
+                "enum": [
+                  "PRODUCT",
+                  "ORDER",
+                  "OFFER",
+                  "DELIVERY",
+                  "CHAT",
+                  "CHECKOUT"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Waize Offer System Developer Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="glow-bg"></div>
+  <div class="container">
+    <header>
+      <div class="logo">
+        <span class="badge">BACKEND TESTER</span>
+        <h1>Waize <span>Offer Console</span></h1>
+      </div>
+      <div class="dev-actions">
+        <a href="/docs" target="_blank" class="btn btn-secondary">Swagger Sandbox</a>
+        <button id="btn-reset-db" class="btn btn-secondary btn-danger-hover">Reset Database</button>
+        <div class="time-travel-widget">
+          <input type="number" id="time-hours" value="48" min="1" max="168" class="input-inline">
+          <button id="btn-time-travel" class="btn btn-primary">Fast Forward Hours</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="grid-layout">
+      <!-- COLUMN 1: BUYER CONSOLE -->
+      <section class="console-panel glass">
+        <div class="panel-header">
+          <span class="user-avatar buyer-color">B</span>
+          <h2>Buyer Simulator</h2>
+          <select id="select-buyer" class="select-user">
+            <option value="user-buyer-1">Buyer Alice (user-buyer-1)</option>
+            <option value="user-buyer-2">Buyer Bob (user-buyer-2)</option>
+          </select>
+        </div>
+        
+        <div class="panel-content">
+          <h3>Products & Prices</h3>
+          <p class="subtitle">Negotiated prices are only visible to the specific buyer.</p>
+          <div id="buyer-products-list" class="products-grid">
+            <!-- Dynamically populated products -->
+          </div>
+
+          <hr class="divider">
+
+          <h3>My Offers & Progress</h3>
+          <div id="buyer-offers-list" class="offers-list">
+            <div class="empty-state">No offers made yet.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- COLUMN 2: SELLER CONSOLE -->
+      <section class="console-panel glass">
+        <div class="panel-header">
+          <span class="user-avatar seller-color">S</span>
+          <h2>Seller Simulator</h2>
+          <span class="seller-name">Seller Charlie (user-seller-1)</span>
+        </div>
+
+        <div class="panel-content">
+          <h3>Incoming Offers</h3>
+          <p class="subtitle">Review offers and accept, reject, or propose counter-offers.</p>
+          <div id="seller-offers-list" class="offers-list">
+            <div class="empty-state">No incoming offers.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- COLUMN 3: NOTIFICATIONS & TELEMETRY -->
+      <section class="console-panel glass">
+        <div class="panel-header">
+          <span class="user-avatar telemetry-color">N</span>
+          <h2>Push Notifications & DB Logs</h2>
+        </div>
+
+        <div class="panel-content flex-grow-container">
+          <div class="tab-buttons">
+            <button class="tab-btn active" data-tab="notifications">Notifications Feed</button>
+            <button class="tab-btn" data-tab="raw-db">Raw DB Viewer</button>
+          </div>
+
+          <div id="tab-notifications" class="tab-content active">
+            <div id="notifications-list" class="notif-feed">
+              <!-- Dynamically populated notifications -->
+            </div>
+          </div>
+
+          <div id="tab-raw-db" class="tab-content">
+            <div class="db-viewer-actions">
+              <select id="db-collection-select">
+                <option value="offers">Offers</option>
+                <option value="products">Products</option>
+                <option value="notifications">All Notifications</option>
+                <option value="deviceTokens">Registered Device Tokens</option>
+              </select>
+              <button id="btn-refresh-db" class="btn btn-mini">Refresh</button>
+            </div>
+            <pre id="raw-db-content" class="code-block">Loading DB data...</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- MODAL FOR COUNTER OFFER -->
+  <div id="counter-modal" class="modal">
+    <div class="modal-content glass">
+      <h3>Propose Counter Offer</h3>
+      <p id="modal-offer-summary">Original Price: $1200 | Offered Price: $1000</p>
+      <div class="input-group">
+        <label for="input-counter-price">New Counter Price (€)</label>
+        <input type="number" id="input-counter-price" min="1" step="any" placeholder="Enter counter price">
+      </div>
+      <div class="modal-actions">
+        <button id="btn-modal-cancel" class="btn btn-secondary">Cancel</button>
+        <button id="btn-modal-submit" class="btn btn-primary">Send Counter Offer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL FOR MAKING AN OFFER -->
+  <div id="make-offer-modal" class="modal">
+    <div class="modal-content glass">
+      <h3>Make an Offer</h3>
+      <p id="offer-modal-prod-title">iPhone 15 Pro Max</p>
+      <p id="offer-modal-prod-price">Original Price: 1200€</p>
+      <div class="input-group">
+        <label for="input-offer-price">Your Offer Price (€)</label>
+        <input type="number" id="input-offer-price" min="1" step="any" placeholder="Enter offer price">
+      </div>
+      <div class="input-group">
+        <label for="select-expiration">Offer Expiration</label>
+        <select id="select-expiration">
+          <option value="48">48 Hours (Recommended)</option>
+          <option value="72">72 Hours</option>
+          <option value="2">2 Hours (Quick expiry testing)</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-make-offer-cancel" class="btn btn-secondary">Cancel</button>
+        <button id="btn-make-offer-submit" class="btn btn-primary">Submit Offer</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
