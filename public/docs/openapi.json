@@ -11,6 +11,14 @@
       "description": "Local Development Server"
     }
   ],
+  "security": [
+    {
+      "BearerAuth": []
+    },
+    {
+      "TestUserId": []
+    }
+  ],
   "paths": {
     "/products": {
       "get": {
@@ -562,6 +570,20 @@
     }
   },
   "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Enter your Bearer token in the format: Bearer <token>"
+      },
+      "TestUserId": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-User-Id",
+        "description": "Enter a valid 24-character hexadecimal MongoDB User ID for developer testing."
+      }
+    },
     "schemas": {
       "Product": {
         "type": "object",
