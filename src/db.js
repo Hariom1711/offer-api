@@ -1,162 +1,303 @@
-const fs = require('fs');
-const path = require('path');
+const { PrismaClient } = require('@prisma/client');
+const prisma = new PrismaClient();
 
-const DB_PATH = path.join(__dirname, '..', 'data', 'db.json');
-const DATA_DIR = path.dirname(DB_PATH);
-
-// Create data directory if it doesn't exist
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-}
-
-// Initial seed data
-const SEED_DATA = {
-  products: [
-    {
-      id: "prod-1",
-      title: "iPhone 15 Pro Max (256GB) - Space Black",
-      description: "Excellent state, battery health 98%, original packaging and accessories included.",
-      originalPrice: 1200,
-      sellerId: "user-seller-1",
-      imageUrl: "https://images.unsplash.com/photo-1695048133142-1a20484d2569?w=500&auto=format&fit=crop&q=60"
-    },
-    {
-      id: "prod-2",
-      title: "PlayStation 5 Console (Slim Digital Edition)",
-      description: "Includes two DualSense controllers. Purchased 3 months ago, barely used.",
-      originalPrice: 450,
-      sellerId: "user-seller-1",
-      imageUrl: "https://images.unsplash.com/photo-1606813907291-d86efa9b94db?w=500&auto=format&fit=crop&q=60"
-    },
-    {
-      id: "prod-3",
-      title: "MacBook Air M2 (16GB RAM, 512GB SSD)",
-      description: "Midnight color, very clean, no scratches. Comes with Apple care till Dec 2026.",
-      originalPrice: 1400,
-      sellerId: "user-seller-1",
-      imageUrl: "https://images.unsplash.com/photo-1517336714731-489689fd1ca8?w=500&auto=format&fit=crop&q=60"
-    }
-  ],
-  users: [
-    { id: "user-buyer-1", name: "Buyer Alice", role: "buyer" },
-    { id: "user-buyer-2", name: "Buyer Bob", role: "buyer" },
-    { id: "user-seller-1", name: "Seller Charlie", role: "seller" }
-  ],
-  offers: [],
-  notifications: [],
-  deviceTokens: {} // { userId: [token1, token2] }
-};
-
-// Database class
 class Database {
   constructor() {
-    this.init();
+    this.prisma = prisma;
   }
 
-  init() {
-    if (!fs.existsSync(DB_PATH)) {
-      this.save(SEED_DATA);
-    }
+  // Helper to load full database state (for dev raw DB viewer)
+  async load() {
+    const products = await this.getProducts();
+    const offers = await this.getOffers();
+    const notifications = await this.getNotifications();
+    return {
+      products,
+      offers,
+      notifications,
+      deviceTokens: {}
+    };
   }
 
-  load() {
+  // Reset database: We don't want to wipe the client's production DB!
+  // Instead, we will clean up ONLY the custom test offers and notifications we created,
+  // leaving the core user and product databases untouched.
+  async reset() {
     try {
-      const content = fs.readFileSync(DB_PATH, 'utf8');
-      return JSON.parse(content);
-    } catch (error) {
-      console.error("Error reading database file, returning seed data", error);
-      return SEED_DATA;
+      console.log("[DB Reset] Deleting test product offers and notifications...");
+      await prisma.productOffer.deleteMany({});
+      await prisma.notifications.deleteMany({});
+      
+      // Clear accepted offer fields on products
+      await prisma.product.updateMany({
+        data: {
+          acceptedOfferId: null,
+          acceptedOfferBuyerId: null
+        }
+      });
+      return { success: true };
+    } catch (e) {
+      console.error("[DB Reset Failed]", e);
+      throw e;
     }
-  }
-
-  save(data) {
-    try {
-      fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), 'utf8');
-    } catch (error) {
-      console.error("Error writing to database file", error);
-    }
-  }
-
-  reset() {
-    this.save(SEED_DATA);
-    return SEED_DATA;
   }
 
   // Product helper methods
-  getProducts() {
-    return this.load().products;
+  async getProducts() {
+    const prods = await prisma.product.findMany({
+      where: { isDeleted: false, status: 'Published' }
+    });
+    return prods.map(p => ({
+      id: p.id,
+      title: p.title || 'Untitled Product',
+      description: p.description || '',
+      originalPrice: p.price || 0,
+      sellerId: p.userId,
+      imageUrl: Array.isArray(p.productImage) && p.productImage.length > 0 
+        ? (p.productImage[0].url || p.productImage[0].secure_url || '') 
+        : 'https://images.unsplash.com/photo-1695048133142-1a20484d2569?w=500',
+      acceptedOfferId: p.acceptedOfferId,
+      acceptedOfferBuyerId: p.acceptedOfferBuyerId
+    }));
   }
 
-  getProductById(id) {
-    return this.getProducts().find(p => p.id === id);
+  async getProductById(id) {
+    const p = await prisma.product.findUnique({
+      where: { id }
+    });
+    if (!p) return null;
+    return {
+      id: p.id,
+      title: p.title || 'Untitled Product',
+      description: p.description || '',
+      originalPrice: p.price || 0,
+      sellerId: p.userId,
+      imageUrl: Array.isArray(p.productImage) && p.productImage.length > 0 
+        ? (p.productImage[0].url || p.productImage[0].secure_url || '') 
+        : 'https://images.unsplash.com/photo-1695048133142-1a20484d2569?w=500',
+      acceptedOfferId: p.acceptedOfferId,
+      acceptedOfferBuyerId: p.acceptedOfferBuyerId
+    };
   }
 
   // Offer helper methods
-  getOffers() {
-    return this.load().offers;
+  async getOffers() {
+    const offers = await prisma.productOffer.findMany({
+      include: {
+        buyer: { select: { name: true } },
+        product: { select: { title: true, price: true, productImage: true } }
+      },
+      orderBy: { createdAt: 'desc' }
+    });
+
+    return offers.map(o => ({
+      id: o.id,
+      productId: o.productId,
+      buyerId: o.buyerId,
+      sellerId: o.sellerId,
+      offerPrice: o.amount,
+      counterPrice: o.counterAmount,
+      status: o.status, // Maps to OfferStatus enum directly
+      createdAt: o.createdAt,
+      updatedAt: o.updatedAt,
+      expiresAt: o.expiresAt,
+      productTitle: o.product ? o.product.title : 'Unknown Product',
+      productOriginalPrice: o.product ? o.product.price : 0,
+      productImageUrl: o.product && Array.isArray(o.product.productImage) && o.product.productImage.length > 0
+        ? (o.product.productImage[0].url || o.product.productImage[0].secure_url || '')
+        : '',
+      buyerName: o.buyer ? o.buyer.name : 'Unknown Buyer'
+    }));
   }
 
-  getOfferById(id) {
-    return this.getOffers().find(o => o.id === id);
-  }
-
-  getOffersByProduct(productId) {
-    return this.getOffers().filter(o => o.productId === productId);
-  }
-
-  createOffer(offer) {
-    const data = this.load();
-    data.offers.push(offer);
-    this.save(data);
-    return offer;
-  }
-
-  updateOffer(id, updates) {
-    const data = this.load();
-    const index = data.offers.findIndex(o => o.id === id);
-    if (index !== -1) {
-      data.offers[index] = { ...data.offers[index], ...updates, updatedAt: new Date().toISOString() };
-      this.save(data);
-      return data.offers[index];
-    }
-    return null;
-  }
-
-  // Notification helper methods
-  getNotifications(userId) {
-    const all = this.load().notifications;
-    return userId ? all.filter(n => n.userId === userId) : all;
-  }
-
-  createNotification(notification) {
-    const data = this.load();
-    const newNotification = {
-      id: `notif-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-      createdAt: new Date().toISOString(),
-      read: false,
-      ...notification
+  async getOfferById(id) {
+    const o = await prisma.productOffer.findUnique({
+      where: { id },
+      include: {
+        product: { select: { price: true } }
+      }
+    });
+    if (!o) return null;
+    return {
+      id: o.id,
+      productId: o.productId,
+      buyerId: o.buyerId,
+      sellerId: o.sellerId,
+      offerPrice: o.amount,
+      counterPrice: o.counterAmount,
+      status: o.status,
+      createdAt: o.createdAt,
+      updatedAt: o.updatedAt,
+      expiresAt: o.expiresAt,
+      productOriginalPrice: o.product ? o.product.price : 0
     };
-    data.notifications.unshift(newNotification); // Newest first
-    this.save(data);
-    return newNotification;
   }
 
-  // FCM token helpers
-  registerToken(userId, token) {
-    const data = this.load();
-    if (!data.deviceTokens) data.deviceTokens = {};
-    if (!data.deviceTokens[userId]) data.deviceTokens[userId] = [];
-    
-    if (!data.deviceTokens[userId].includes(token)) {
-      data.deviceTokens[userId].push(token);
-      this.save(data);
+  async createOffer(offer) {
+    const expiresAtDate = new Date(offer.expiresAt);
+    const created = await prisma.productOffer.create({
+      data: {
+        productId: offer.productId,
+        buyerId: offer.buyerId,
+        sellerId: offer.sellerId,
+        amount: parseFloat(offer.offerPrice),
+        status: offer.status, // e.g. 'PENDING'
+        expiresAt: expiresAtDate
+      },
+      include: {
+        buyer: { select: { name: true } },
+        product: { select: { title: true } }
+      }
+    });
+
+    return {
+      id: created.id,
+      productId: created.productId,
+      buyerId: created.buyerId,
+      sellerId: created.sellerId,
+      offerPrice: created.amount,
+      status: created.status,
+      createdAt: created.createdAt,
+      expiresAt: created.expiresAt
+    };
+  }
+
+  async updateOffer(id, updates) {
+    const data = {};
+    if (updates.status) {
+      data.status = updates.status;
     }
+    if (updates.offerPrice !== undefined) {
+      data.amount = parseFloat(updates.offerPrice);
+    }
+    if (updates.counterPrice !== undefined) {
+      data.counterAmount = updates.counterPrice !== null ? parseFloat(updates.counterPrice) : null;
+    }
+    if (updates.expiresAt) {
+      data.expiresAt = new Date(updates.expiresAt);
+    }
+
+    // Capture standard timestamp transitions
+    if (updates.status === 'ACCEPTED') {
+      data.acceptedAt = new Date();
+    } else if (updates.status === 'REJECTED') {
+      data.rejectedAt = new Date();
+      data.closedAt = new Date();
+    } else if (updates.status === 'COUNTERED') {
+      data.counteredAt = new Date();
+    } else if (updates.status === 'EXPIRED') {
+      data.expiredAt = new Date();
+      data.closedAt = new Date();
+    }
+
+    const updated = await prisma.productOffer.update({
+      where: { id },
+      data,
+      include: {
+        product: { select: { title: true } }
+      }
+    });
+
+    return {
+      id: updated.id,
+      productId: updated.productId,
+      buyerId: updated.buyerId,
+      sellerId: updated.sellerId,
+      offerPrice: updated.amount,
+      counterPrice: updated.counterAmount,
+      status: updated.status,
+      expiresAt: updated.expiresAt,
+      productTitle: updated.product ? updated.product.title : 'Product'
+    };
+  }
+
+  // Update accepted offer details in Product table
+  async acceptOfferInProduct(productId, offerId, buyerId) {
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        acceptedOfferId: offerId,
+        acceptedOfferBuyerId: buyerId
+      }
+    });
+  }
+
+  // Reset accepted fields in Product table
+  async clearAcceptedOfferInProduct(productId) {
+    await prisma.product.update({
+      where: { id: productId },
+      data: {
+        acceptedOfferId: null,
+        acceptedOfferBuyerId: null
+      }
+    });
+  }
+
+  // Notifications helper methods (writes to real MongoDB notifications collection)
+  async getNotifications(userId) {
+    const all = await prisma.notifications.findMany({
+      where: userId ? { receiverId: userId } : {},
+      orderBy: { createdAt: 'desc' }
+    });
+    return all.map(n => ({
+      id: n.id,
+      userId: n.receiverId,
+      title: n.title,
+      body: n.body,
+      type: n.type,
+      createdAt: n.createdAt,
+      read: n.read,
+      data: n.data
+    }));
+  }
+
+  async createNotification(notification) {
+    const allowedTypes = ['MISSION', 'PAYMENT', 'REMINDER', 'SYSTEM', 'MESSAGE'];
+    const dbType = allowedTypes.includes(notification.type) ? notification.type : 'SYSTEM';
+
+    const finalData = notification.data || {};
+    if (!allowedTypes.includes(notification.type) && notification.type) {
+      finalData.customType = notification.type;
+    }
+
+    const created = await prisma.notifications.create({
+      data: {
+        receiverId: notification.userId,
+        senderId: notification.senderId || '000000000000000000000000', // Default mock sender ObjectId if not provided
+        title: notification.title,
+        body: notification.body,
+        type: dbType,
+        priority: 'HIGH',
+        data: finalData
+      }
+    });
+    return {
+      id: created.id,
+      userId: created.receiverId,
+      title: created.title,
+      body: created.body,
+      type: created.type,
+      createdAt: created.createdAt,
+      read: created.read,
+      data: created.data
+    };
+  }
+
+  // FCM tokens
+  async registerToken(userId, token) {
+    await prisma.user.update({
+      where: { id: userId },
+      data: { fcmToken: token }
+    });
     return true;
   }
 
-  getTokens(userId) {
-    const data = this.load();
-    return (data.deviceTokens && data.deviceTokens[userId]) || [];
+  async getTokens(userId) {
+    const u = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { fcmToken: true }
+    });
+    return u && u.fcmToken ? [u.fcmToken] : [];
   }
 }
 

@@ -1,6 +1,5 @@
 const express = require('express');
 const cors = require('cors');
-const { v4: uuidv4 } = require('uuid');
 const path = require('path');
 require('dotenv').config();
 
@@ -15,7 +14,7 @@ const asyncHandler = fn => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next);
 };
 
-// Monkey-patch app.get and app.post to automatically wrap handlers
+// Monkey-patch app.get and app.post to automatically wrap handlers in asyncHandler
 const originalGet = app.get.bind(app);
 const originalPost = app.post.bind(app);
 
@@ -37,15 +36,20 @@ function getRequesterId(req) {
   return req.headers['x-user-id'] || req.query.userId || null;
 }
 
+// Helper to validate MongoDB ObjectId format
+function isValidObjectId(id) {
+  return typeof id === 'string' && /^[0-9a-fA-F]{24}$/.test(id);
+}
+
 // ----------------------------------------------------
 // PRODUCT APIs
 // ----------------------------------------------------
 
 // Get all products (with buyer-specific price override if userId is passed)
-app.get('/api/products', (req) => {
+app.get('/api/products', async (req, res) => {
   const userId = getRequesterId(req);
-  const products = db.getProducts();
-  const offers = db.getOffers();
+  const products = await db.getProducts();
+  const offers = await db.getOffers();
 
   const mappedProducts = products.map(product => {
     // Find if this buyer has an accepted offer for this product
@@ -72,20 +76,24 @@ app.get('/api/products', (req) => {
     };
   });
 
-  req.res.json(mappedProducts);
+  res.json(mappedProducts);
 });
 
 // Get single product (with buyer-specific price override if userId is passed)
-app.get('/api/products/:id', (req, res) => {
+app.get('/api/products/:id', async (req, res) => {
   const { id } = req.params;
   const userId = getRequesterId(req);
   
-  const product = db.getProductById(id);
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: "Invalid product ID format." });
+  }
+
+  const product = await db.getProductById(id);
   if (!product) {
     return res.status(404).json({ error: "Product not found" });
   }
 
-  const offers = db.getOffers();
+  const offers = await db.getOffers();
   const acceptedOffer = offers.find(o => 
     o.productId === id && 
     o.buyerId === userId && 
@@ -115,37 +123,27 @@ app.get('/api/products/:id', (req, res) => {
 // ----------------------------------------------------
 
 // Get all offers (supports filtering by productId, buyerId, sellerId)
-app.get('/api/offers', (req, res) => {
+app.get('/api/offers', async (req, res) => {
   const { productId, buyerId, sellerId, status } = req.query;
-  let offers = db.getOffers();
+  let offers = await db.getOffers();
 
-  if (productId) offers = offers.filter(o => o.productId === productId);
-  if (buyerId) offers = offers.filter(o => o.buyerId === buyerId);
-  if (status) offers = offers.filter(o => o.status === status);
-
+  if (productId) {
+    if (!isValidObjectId(productId)) return res.status(400).json({ error: "Invalid productId format." });
+    offers = offers.filter(o => o.productId === productId);
+  }
+  if (buyerId) {
+    if (!isValidObjectId(buyerId)) return res.status(400).json({ error: "Invalid buyerId format." });
+    offers = offers.filter(o => o.buyerId === buyerId);
+  }
+  if (status) {
+    offers = offers.filter(o => o.status === status);
+  }
   if (sellerId) {
-    const products = db.getProducts();
-    const sellerProductIds = products.filter(p => p.sellerId === sellerId).map(p => p.id);
-    offers = offers.filter(o => sellerProductIds.includes(o.productId));
+    if (!isValidObjectId(sellerId)) return res.status(400).json({ error: "Invalid sellerId format." });
+    offers = offers.filter(o => o.sellerId === sellerId);
   }
 
-  // Populate details
-  const products = db.getProducts();
-  const users = db.load().users;
-
-  const populatedOffers = offers.map(offer => {
-    const product = products.find(p => p.id === offer.productId);
-    const buyer = users.find(u => u.id === offer.buyerId);
-    return {
-      ...offer,
-      productTitle: product ? product.title : 'Unknown Product',
-      productImageUrl: product ? product.imageUrl : '',
-      productOriginalPrice: product ? product.originalPrice : 0,
-      buyerName: buyer ? buyer.name : 'Unknown Buyer'
-    };
-  });
-
-  res.json(populatedOffers);
+  res.json(offers);
 });
 
 // Create Offer
@@ -156,9 +154,22 @@ app.post('/api/offers', async (req, res) => {
     return res.status(400).json({ error: "Missing required fields: productId, buyerId, offerPrice" });
   }
 
-  const product = db.getProductById(productId);
+  if (!isValidObjectId(productId) || !isValidObjectId(buyerId)) {
+    return res.status(400).json({ error: "productId and buyerId must be valid 24-character hexadecimal MongoDB ObjectIds." });
+  }
+
+  const price = parseFloat(offerPrice);
+  if (isNaN(price) || price <= 0) {
+    return res.status(400).json({ error: "offerPrice must be a positive number." });
+  }
+
+  const product = await db.getProductById(productId);
   if (!product) {
     return res.status(404).json({ error: "Product not found" });
+  }
+
+  if (product.acceptedOfferId) {
+    return res.status(409).json({ error: "This product already has an accepted offer." });
   }
 
   // Calculate expiration time (default to 48 hours)
@@ -166,56 +177,59 @@ app.post('/api/offers', async (req, res) => {
   const expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 
   const newOffer = {
-    id: `offer-${uuidv4().substring(0, 8)}`,
     productId,
     buyerId,
     sellerId: product.sellerId,
-    offerPrice: parseFloat(offerPrice),
-    counterPrice: null,
+    offerPrice: price,
     status: 'PENDING',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
     expiresAt
   };
 
-  db.createOffer(newOffer);
+  const created = await db.createOffer(newOffer);
 
   // Trigger Notification to Seller
   await sendNotification(
     product.sellerId,
     "Nouveau message de Waize",
-    `Vous avez reçu une offre de ${newOffer.offerPrice}€ pour votre produit: ${product.title}`,
-    { productId, offerId: newOffer.id, screen: "OFFER" },
+    `Vous avez reçu une offre de ${price}€ pour votre produit: ${product.title}`,
+    { productId, offerId: created.id, screen: "OFFER" },
     "OFFER_NEW"
   );
 
-  res.status(201).json(newOffer);
+  res.status(201).json(created);
 });
 
 // Accept Offer (by Seller)
 app.post('/api/offers/:id/accept', async (req, res) => {
   const { id } = req.params;
-  const offer = db.getOfferById(id);
+  const offer = await db.getOfferById(id);
 
   if (!offer) {
     return res.status(404).json({ error: "Offer not found" });
   }
 
-  if (offer.status !== 'PENDING' && offer.status !== 'COUNTER_OFFERED') {
-    return res.status(400).json({ error: `Cannot accept offer in ${offer.status} status` });
+  if (offer.status !== 'PENDING' && offer.status !== 'COUNTERED') {
+    return res.status(400).json({ error: `Cannot accept offer in ${offer.status} status.` });
   }
 
-  // Update this offer to ACCEPTED
-  const updatedOffer = db.updateOffer(id, { status: 'ACCEPTED' });
-  const product = db.getProductById(offer.productId);
+  if (new Date(offer.expiresAt) <= new Date()) {
+    return res.status(400).json({ error: "Cannot accept an expired offer." });
+  }
 
-  // Auto-close remaining pending/countered offers for this product
-  const allOffers = db.getOffers();
+  // 1. Update this offer to ACCEPTED
+  const updatedOffer = await db.updateOffer(id, { status: 'ACCEPTED' });
+  const product = await db.getProductById(offer.productId);
+
+  // 2. Lock the product: set acceptedOfferId and acceptedOfferBuyerId on the Product table
+  await db.acceptOfferInProduct(offer.productId, offer.id, offer.buyerId);
+
+  // 3. Auto-close remaining pending/countered offers for this product
+  const allOffers = await db.getOffers();
   const otherOffers = allOffers.filter(o => o.productId === offer.productId && o.id !== id);
 
   for (const other of otherOffers) {
-    if (other.status === 'PENDING' || other.status === 'COUNTER_OFFERED') {
-      db.updateOffer(other.id, { status: 'NOT_SELECTED' });
+    if (other.status === 'PENDING' || other.status === 'COUNTERED') {
+      await db.updateOffer(other.id, { status: 'NOT_SELECTED' });
       
       // Notify other buyers their offer was not selected
       await sendNotification(
@@ -228,7 +242,7 @@ app.post('/api/offers/:id/accept', async (req, res) => {
     }
   }
 
-  // Notify the winning buyer
+  // 4. Notify the winning buyer
   await sendNotification(
     offer.buyerId,
     "Offre Acceptée !",
@@ -243,7 +257,7 @@ app.post('/api/offers/:id/accept', async (req, res) => {
 // Reject Offer (by Seller)
 app.post('/api/offers/:id/reject', async (req, res) => {
   const { id } = req.params;
-  const offer = db.getOfferById(id);
+  const offer = await db.getOfferById(id);
 
   if (!offer) {
     return res.status(404).json({ error: "Offer not found" });
@@ -253,8 +267,8 @@ app.post('/api/offers/:id/reject', async (req, res) => {
     return res.status(400).json({ error: `Cannot reject offer in ${offer.status} status` });
   }
 
-  const updatedOffer = db.updateOffer(id, { status: 'REJECTED' });
-  const product = db.getProductById(offer.productId);
+  const updatedOffer = await db.updateOffer(id, { status: 'REJECTED' });
+  const product = await db.getProductById(offer.productId);
 
   // Notify buyer
   await sendNotification(
@@ -273,11 +287,12 @@ app.post('/api/offers/:id/counter', async (req, res) => {
   const { id } = req.params;
   const { counterPrice } = req.body;
 
-  if (!counterPrice) {
-    return res.status(400).json({ error: "Missing counterPrice" });
+  const price = parseFloat(counterPrice);
+  if (isNaN(price) || price <= 0) {
+    return res.status(400).json({ error: "counterPrice must be a positive number." });
   }
 
-  const offer = db.getOfferById(id);
+  const offer = await db.getOfferById(id);
   if (!offer) {
     return res.status(404).json({ error: "Offer not found" });
   }
@@ -286,18 +301,18 @@ app.post('/api/offers/:id/counter', async (req, res) => {
     return res.status(400).json({ error: `Cannot send counter offer for offer in ${offer.status} status` });
   }
 
-  const updatedOffer = db.updateOffer(id, {
-    status: 'COUNTER_OFFERED',
-    counterPrice: parseFloat(counterPrice)
+  const updatedOffer = await db.updateOffer(id, {
+    status: 'COUNTERED',
+    counterPrice: price
   });
 
-  const product = db.getProductById(offer.productId);
+  const product = await db.getProductById(offer.productId);
 
   // Notify buyer of counter offer
   await sendNotification(
     offer.buyerId,
     "Nouvelle contre-proposition",
-    `Le vendeur vous propose un nouveau prix de ${counterPrice}€ pour "${product.title}".`,
+    `Le vendeur vous propose un nouveau prix de ${price}€ pour "${product.title}".`,
     { productId: offer.productId, offerId: id, screen: "OFFER" },
     "OFFER_COUNTER"
   );
@@ -308,32 +323,35 @@ app.post('/api/offers/:id/counter', async (req, res) => {
 // Accept Counter Offer (by Buyer)
 app.post('/api/offers/:id/counter/accept', async (req, res) => {
   const { id } = req.params;
-  const offer = db.getOfferById(id);
+  const offer = await db.getOfferById(id);
 
   if (!offer) {
     return res.status(404).json({ error: "Offer not found" });
   }
 
-  if (offer.status !== 'COUNTER_OFFERED') {
+  if (offer.status !== 'COUNTERED') {
     return res.status(400).json({ error: `No counter offer available to accept` });
   }
 
   // Accept counter offer: updates status to ACCEPTED and overrides offerPrice with counterPrice
-  const updatedOffer = db.updateOffer(id, {
+  const updatedOffer = await db.updateOffer(id, {
     status: 'ACCEPTED',
     offerPrice: offer.counterPrice, // Update standard price to counterPrice
     counterPrice: null
   });
 
-  const product = db.getProductById(offer.productId);
+  const product = await db.getProductById(offer.productId);
+
+  // Lock product
+  await db.acceptOfferInProduct(offer.productId, offer.id, offer.buyerId);
 
   // Auto-close remaining pending/countered offers for this product
-  const allOffers = db.getOffers();
+  const allOffers = await db.getOffers();
   const otherOffers = allOffers.filter(o => o.productId === offer.productId && o.id !== id);
 
   for (const other of otherOffers) {
-    if (other.status === 'PENDING' || other.status === 'COUNTER_OFFERED') {
-      db.updateOffer(other.id, { status: 'NOT_SELECTED' });
+    if (other.status === 'PENDING' || other.status === 'COUNTERED') {
+      await db.updateOffer(other.id, { status: 'NOT_SELECTED' });
       
       // Notify other buyers
       await sendNotification(
@@ -361,22 +379,22 @@ app.post('/api/offers/:id/counter/accept', async (req, res) => {
 // Reject Counter Offer (by Buyer)
 app.post('/api/offers/:id/counter/reject', async (req, res) => {
   const { id } = req.params;
-  const offer = db.getOfferById(id);
+  const offer = await db.getOfferById(id);
 
   if (!offer) {
     return res.status(404).json({ error: "Offer not found" });
   }
 
-  if (offer.status !== 'COUNTER_OFFERED') {
+  if (offer.status !== 'COUNTERED') {
     return res.status(400).json({ error: `No counter offer available to reject` });
   }
 
-  const updatedOffer = db.updateOffer(id, {
+  const updatedOffer = await db.updateOffer(id, {
     status: 'REJECTED',
     counterPrice: null
   });
 
-  const product = db.getProductById(offer.productId);
+  const product = await db.getProductById(offer.productId);
 
   // Notify seller of counter-offer rejection
   await sendNotification(
@@ -396,25 +414,38 @@ app.post('/api/offers/:id/counter/reject', async (req, res) => {
 // ----------------------------------------------------
 
 // Get notifications for a user
-app.get('/api/notifications', (req, res) => {
+app.get('/api/notifications', async (req, res) => {
   const userId = getRequesterId(req);
-  res.json(db.getNotifications(userId));
+  const notifs = await db.getNotifications(userId);
+  res.json(notifs);
 });
 
 // Register FCM Device Token
-app.post('/api/notifications/register-token', (req, res) => {
+app.post('/api/notifications/register-token', async (req, res) => {
   const { userId, token } = req.body;
   if (!userId || !token) {
     return res.status(400).json({ error: "Missing userId or token" });
   }
-  db.registerToken(userId, token);
+  if (!isValidObjectId(userId)) {
+    return res.status(400).json({ error: "userId must be a valid MongoDB ObjectId." });
+  }
+  await db.registerToken(userId, token);
   res.json({ success: true, message: "Token registered successfully" });
 });
 
 
 // ----------------------------------------------------
-// DEVELOPER HELPERS (Time travel and DB Reset)
+// DEVELOPER HELPERS (Time travel, users query, and DB Reset)
 // ----------------------------------------------------
+
+// Get list of database users to populate the testing dashboard dynamically
+app.get('/api/dev/users', async (req, res) => {
+  const users = await db.prisma.user.findMany({
+    take: 20,
+    select: { id: true, name: true, role: true }
+  });
+  res.json(users);
+});
 
 // Time travel: shift offer expiresAt dates to simulate expiration
 app.post('/api/dev/time-travel', async (req, res) => {
@@ -424,22 +455,27 @@ app.post('/api/dev/time-travel', async (req, res) => {
   }
 
   const shiftMs = hoursForward * 60 * 60 * 1000;
-  const data = db.load();
-  let expiredCount = 0;
-
-  for (const offer of data.offers) {
-    if (offer.status === 'PENDING' || offer.status === 'COUNTER_OFFERED') {
-      // Adjust the expiration time backward to simulate time passing
-      const currentExpires = new Date(offer.expiresAt).getTime();
-      const newExpires = new Date(currentExpires - shiftMs).toISOString();
-      offer.expiresAt = newExpires;
-      offer.updatedAt = new Date().toISOString();
+  const now = new Date();
+  
+  // Load all pending/countered offers and shift expiration backward
+  const activeOffers = await db.prisma.productOffer.findMany({
+    where: {
+      status: { in: ['PENDING', 'COUNTERED'] }
     }
+  });
+
+  for (const offer of activeOffers) {
+    const currentExpires = new Date(offer.expiresAt).getTime();
+    await db.prisma.productOffer.update({
+      where: { id: offer.id },
+      data: {
+        expiresAt: new Date(currentExpires - shiftMs)
+      }
+    });
   }
-  db.save(data);
 
   // Trigger manual check
-  expiredCount = await checkExpirations();
+  const expiredCount = await checkExpirations();
 
   res.json({
     success: true,
@@ -448,16 +484,16 @@ app.post('/api/dev/time-travel', async (req, res) => {
   });
 });
 
-// Reset Database
-app.post('/api/dev/reset', (req, res) => {
-  const data = db.reset();
-  res.json({ success: true, message: "Database reset to seed data", data });
+// Reset Database: only wipes offers and notifications we created, leaves Core data untouched.
+app.post('/api/dev/reset', async (req, res) => {
+  await db.reset();
+  res.json({ success: true, message: "Database cleaned successfully." });
 });
 
-// Get raw DB collections for telemetry
-app.get('/api/dev/db', (req, res) => {
+// Get raw DB collection for telemetry
+app.get('/api/dev/db', async (req, res) => {
   const { collection } = req.query;
-  const data = db.load();
+  const data = await db.load();
   if (collection && data[collection]) {
     res.json(data[collection]);
   } else {
@@ -471,16 +507,19 @@ app.get('/api/dev/db', (req, res) => {
 // ----------------------------------------------------
 
 async function checkExpirations() {
-  const offers = db.getOffers();
+  const offers = await db.getOffers();
   const now = new Date();
   let expiredCount = 0;
 
   for (const offer of offers) {
-    if ((offer.status === 'PENDING' || offer.status === 'COUNTER_OFFERED') && new Date(offer.expiresAt) <= now) {
-      db.updateOffer(offer.id, { status: 'EXPIRED' });
+    if ((offer.status === 'PENDING' || offer.status === 'COUNTERED') && new Date(offer.expiresAt) <= now) {
+      await db.updateOffer(offer.id, { status: 'EXPIRED' });
       expiredCount++;
 
-      const product = db.getProductById(offer.productId);
+      const product = await db.getProductById(offer.productId);
+
+      // Reset product lock if this accepted/pending offer expires
+      await db.clearAcceptedOfferInProduct(offer.productId);
 
       // Notify buyer of expiration
       await sendNotification(
@@ -510,7 +549,6 @@ async function checkExpirations() {
 
 // Run expiration checker every 60 seconds
 setInterval(checkExpirations, 60 * 1000);
-
 
 // Global Error Handling Middleware
 app.use((err, req, res, next) => {

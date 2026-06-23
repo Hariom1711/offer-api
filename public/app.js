@@ -1,12 +1,14 @@
 const API_BASE = 'http://localhost:5000/api';
 
 // Global state
-let currentBuyerId = 'user-buyer-1';
+let currentBuyerId = '';
+let currentSellerId = '';
 let activeOfferIdForCounter = null;
 let activeProductIdForOffer = null;
 
 // DOM Elements
 const selectBuyer = document.getElementById('select-buyer');
+const selectSeller = document.getElementById('select-seller');
 const btnResetDb = document.getElementById('btn-reset-db');
 const btnTimeTravel = document.getElementById('btn-time-travel');
 const timeHours = document.getElementById('time-hours');
@@ -38,8 +40,9 @@ const btnMakeOfferCancel = document.getElementById('btn-make-offer-cancel');
 const btnMakeOfferSubmit = document.getElementById('btn-make-offer-submit');
 
 // Init
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   setupEventListeners();
+  await loadUsers();
   loadAll();
   
   // Poll notifications every 5 seconds
@@ -52,6 +55,12 @@ function setupEventListeners() {
     currentBuyerId = e.target.value;
     loadBuyerProducts();
     loadBuyerOffers();
+  });
+
+  // Select active seller
+  selectSeller.addEventListener('change', (e) => {
+    currentSellerId = e.target.value;
+    loadSellerOffers();
   });
 
   // DB actions
@@ -165,6 +174,49 @@ function loadAll() {
   loadRawDb();
 }
 
+async function loadUsers() {
+  try {
+    const res = await fetch(`${API_BASE}/dev/users`);
+    if (!res.ok) throw new Error("Failed to load users");
+    const users = await res.json();
+    
+    // Clear select boxes
+    selectBuyer.innerHTML = '';
+    selectSeller.innerHTML = '';
+    
+    if (users.length === 0) {
+      const opt = document.createElement('option');
+      opt.textContent = "No users found in database";
+      selectBuyer.appendChild(opt);
+      selectSeller.appendChild(opt.cloneNode(true));
+      return;
+    }
+    
+    users.forEach(u => {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      opt.textContent = `${u.name || 'Unnamed'} (${u.role})`;
+      
+      selectBuyer.appendChild(opt.cloneNode(true));
+      selectSeller.appendChild(opt);
+    });
+    
+    // Default selection
+    if (!currentBuyerId && users.length > 0) {
+      currentBuyerId = users[0].id;
+      selectBuyer.value = currentBuyerId;
+    }
+    if (!currentSellerId && users.length > 0) {
+      // Find an admin user or fallback
+      const seller = users.find(u => u.role === 'ADMIN' || u.role === 'SUPER_ADMIN') || users[1] || users[0];
+      currentSellerId = seller.id;
+      selectSeller.value = currentSellerId;
+    }
+  } catch (error) {
+    console.error("Error loading users:", error);
+  }
+}
+
 // ----------------------------------------------------
 // BUYER ACTIONS
 // ----------------------------------------------------
@@ -250,7 +302,7 @@ async function loadBuyerOffers() {
       const timeRemaining = formatTimeRemaining(offer.expiresAt);
       
       let actionButtons = '';
-      if (offer.status === 'COUNTER_OFFERED') {
+      if (offer.status === 'COUNTERED') {
         actionButtons = `
           <div class="offer-actions">
             <button class="btn btn-success btn-mini btn-accept-counter" data-id="${offer.id}">Accept Counter</button>
@@ -259,7 +311,7 @@ async function loadBuyerOffers() {
         `;
       }
       
-      const priceText = offer.status === 'COUNTER_OFFERED'
+      const priceText = offer.status === 'COUNTERED'
         ? `Offered: <strong>${offer.offerPrice}€</strong> | Counter: <strong class="text-accent">${offer.counterPrice}€</strong>`
         : `Offered: <strong>${offer.offerPrice}€</strong>`;
 
@@ -274,7 +326,7 @@ async function loadBuyerOffers() {
         <div class="offer-pricing">
           <div>${priceText}</div>
         </div>
-        ${offer.status === 'PENDING' || offer.status === 'COUNTER_OFFERED' ? `
+        ${offer.status === 'PENDING' || offer.status === 'COUNTERED' ? `
           <div class="time-warning">
             ⏱️ Expires in: ${timeRemaining}
           </div>
@@ -316,7 +368,7 @@ async function loadSellerOffers() {
   sellerOffersList.innerHTML = '';
   
   try {
-    const res = await fetch(`${API_BASE}/offers?sellerId=user-seller-1`);
+    const res = await fetch(`${API_BASE}/offers?sellerId=${currentSellerId}`);
     if (!res.ok) throw new Error("Failed to load seller offers");
     const offers = await res.json();
     
@@ -342,7 +394,7 @@ async function loadSellerOffers() {
         `;
       }
       
-      const priceText = offer.status === 'COUNTER_OFFERED'
+      const priceText = offer.status === 'COUNTERED'
         ? `Offered: <strong>${offer.offerPrice}€</strong> | Your Counter: <strong class="text-accent">${offer.counterPrice}€</strong>`
         : `Offered: <strong>${offer.offerPrice}€</strong> (Original: ${offer.productOriginalPrice}€)`;
 
@@ -357,7 +409,7 @@ async function loadSellerOffers() {
         <div class="offer-pricing">
           <div>${priceText}</div>
         </div>
-        ${offer.status === 'PENDING' || offer.status === 'COUNTER_OFFERED' ? `
+        ${offer.status === 'PENDING' || offer.status === 'COUNTERED' ? `
           <div class="time-warning">
             ⏱️ Expires in: ${timeRemaining}
           </div>
